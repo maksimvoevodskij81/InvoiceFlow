@@ -30,7 +30,9 @@ public sealed class InvoiceParseResultValidator
             missingFields.Add(nameof(parseResult.TotalAmount));
         }
 
-        if (string.IsNullOrWhiteSpace(parseResult.Currency))
+        var currency = parseResult.Currency?.Trim();
+
+        if (currency is not { Length: 3 } || !currency.All(char.IsAsciiLetter))
         {
             missingFields.Add(nameof(parseResult.Currency));
         }

@@ -118,6 +118,42 @@ public sealed class InvoiceRetryServiceTests
         Assert.Contains(InvoiceStatuses.ExtractionFailed, ex.Message);
     }
 
+    [Fact]
+    public async Task RetryExtractionAsync_ShouldTransitionToInvalid_WhenCurrencyIsNotValid()
+    {
+        var uploadedInvoiceStore = new FakeUploadedInvoiceStore();
+        await uploadedInvoiceStore.SaveAsync(BuildExtractionFailedRecord("retry-4"), CancellationToken.None);
+
+        var matcher = new CountingSupplierMatcher();
+        var bankDetailsRiskEvaluator = new CountingBankDetailsRiskEvaluator();
+        var exactPostOutboxWriter = new FakeExactPostOutboxWriter();
+        var supplierCreateOutboxWriter = new FakeSupplierCreateOutboxWriter();
+        var service = new InvoiceRetryService(
+            uploadedInvoiceStore,
+            new InvalidCurrencyParser(),
+            matcher,
+            bankDetailsRiskEvaluator,
+            new InvoiceParseResultValidator(),
+            new SupplierCreateValidator(),
+            exactPostOutboxWriter,
+            supplierCreateOutboxWriter);
+
+        var response = await service.RetryExtractionAsync("retry-4", CancellationToken.None);
+
+        Assert.Equal(InvoiceStatuses.Invalid, response.Status);
+        Assert.Equal(InvoiceMessages.MissingRequiredFields(["Currency"]), response.Message);
+
+        var updated = await uploadedInvoiceStore.GetByIdAsync("retry-4", CancellationToken.None);
+        Assert.NotNull(updated);
+        Assert.Equal(InvoiceStatuses.Invalid, updated.Status);
+        Assert.Equal(InvoiceMessages.MissingRequiredFields(["Currency"]), updated.Message);
+        Assert.Equal("Euro", updated.Currency);
+        Assert.Equal(0, matcher.CallCount);
+        Assert.Equal(0, bankDetailsRiskEvaluator.CallCount);
+        Assert.Equal(0, exactPostOutboxWriter.EnqueueCallsCount);
+        Assert.Equal(0, supplierCreateOutboxWriter.EnqueueCallsCount);
+    }
+
     private static InvoiceRetryService BuildService(
         FakeUploadedInvoiceStore store,
         IInvoiceParser parser,
@@ -144,6 +180,52 @@ public sealed class InvoiceRetryServiceTests
         CreatedAtUtc     = DateTime.UtcNow,
         FileHash         = "hash"
     };
+}
+
+file sealed class InvalidCurrencyParser : IInvoiceParser
+{
+    public Task<InvoiceParseResult> ParseAsync(FolderInvoiceFile file, CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(new InvoiceParseResult
+        {
+            SupplierName = "Demo Supplier",
+            InvoiceNumber = "INV-001",
+            InvoiceDate = new DateOnly(2026, 4, 1),
+            TotalAmount = 123.45m,
+            Currency = "Euro"
+        });
+    }
+}
+
+file sealed class CountingSupplierMatcher : ISupplierMatcher
+{
+    public int CallCount { get; private set; }
+
+    public Task<SupplierMatchResult> MatchAsync(InvoiceParseResult parseResult, CancellationToken cancellationToken = default)
+    {
+        CallCount++;
+
+        return Task.FromResult(new SupplierMatchResult
+        {
+            IsMatched = true,
+            ExactSupplierId = "exact-supplier-001"
+        });
+    }
+}
+
+file sealed class CountingBankDetailsRiskEvaluator : IBankDetailsRiskEvaluator
+{
+    public int CallCount { get; private set; }
+
+    public Task<BankDetailsRiskResult> EvaluateAsync(
+        InvoiceParseResult parseResult,
+        string? matchedExactSupplierId,
+        CancellationToken cancellationToken = default)
+    {
+        CallCount++;
+
+        return Task.FromResult(new BankDetailsRiskResult { IsSafe = true });
+    }
 }
 
 file sealed class StubFailingLlmExtractor : ILlmInvoiceExtractor
