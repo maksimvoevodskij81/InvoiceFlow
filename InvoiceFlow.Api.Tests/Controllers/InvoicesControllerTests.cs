@@ -1312,6 +1312,49 @@ public sealed class InvoicesControllerTests
 
 
     [Fact]
+    public async Task ImportFromFolder_ShouldReturnInvalid_WhenCurrencyIsNotValid()
+    {
+        var folderPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+
+        Directory.CreateDirectory(folderPath);
+        var filePath = Path.Combine(folderPath, "invoice.pdf");
+        await File.WriteAllBytesAsync(filePath, new byte[] { 1, 2, 3 });
+
+        try
+        {
+            var matcher = new CountingSupplierMatcher();
+            var controller = new InvoicesController(
+                new LocalInvoiceFolderReader(),
+                new InvalidCurrencyParser(),
+                matcher,
+                new FakeInvoiceUploadService(),
+                new FakeUploadedInvoiceStore(),
+                new InvoiceParseResultValidator(),
+            new FakeInvoiceReviewService(),
+            new FakeInvoiceRetryService());
+
+            var request = new ImportInvoicesFromFolderRequest
+            {
+                FolderPath = folderPath
+            };
+
+            var result = await controller.ImportFromFolder(request, CancellationToken.None);
+
+            var okResult = Assert.IsType<OkObjectResult>(result.Result);
+            var response = Assert.IsType<ImportInvoicesFromFolderResponse>(okResult.Value);
+
+            Assert.Equal(InvoiceStatuses.Invalid, response.Status);
+            Assert.Equal(InvoiceMessages.MissingRequiredFields(["Currency"]), response.SupplierMatchMessage);
+            Assert.Equal("Euro", response.Currency);
+            Assert.Equal(0, matcher.CallCount);
+        }
+        finally
+        {
+            Directory.Delete(folderPath, true);
+        }
+    }
+
+    [Fact]
     public async Task ImportFromFolder_ShouldReturnReadyToPost_WhenInvoiceIsValidAndSupplierIsMatchedWithoutReview()
     {
         var folderPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -1769,6 +1812,37 @@ public sealed class InvoicesControllerTests
 
         Assert.Equal("uploader@example.com", response.UploadedBy);
         Assert.Equal("reviewer@example.com", response.ReviewedBy);
+    }
+}
+
+file sealed class InvalidCurrencyParser : IInvoiceParser
+{
+    public Task<InvoiceParseResult> ParseAsync(FolderInvoiceFile file, CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(new InvoiceParseResult
+        {
+            SupplierName = "Demo Supplier",
+            InvoiceNumber = "INV-001",
+            InvoiceDate = new DateOnly(2026, 4, 1),
+            TotalAmount = 123.45m,
+            Currency = "Euro"
+        });
+    }
+}
+
+file sealed class CountingSupplierMatcher : ISupplierMatcher
+{
+    public int CallCount { get; private set; }
+
+    public Task<SupplierMatchResult> MatchAsync(InvoiceParseResult parseResult, CancellationToken cancellationToken = default)
+    {
+        CallCount++;
+
+        return Task.FromResult(new SupplierMatchResult
+        {
+            IsMatched = true,
+            ExactSupplierId = "exact-supplier-001"
+        });
     }
 }
 

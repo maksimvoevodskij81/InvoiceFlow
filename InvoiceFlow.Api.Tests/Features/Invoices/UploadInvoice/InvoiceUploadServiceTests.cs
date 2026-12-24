@@ -1180,6 +1180,57 @@ public sealed class InvoiceUploadServiceTests
         }
     }
 
+    [Fact]
+    public async Task UploadAsync_ShouldReturnInvalid_WhenCurrencyIsNotValid()
+    {
+        var originalCurrentDirectory = Directory.GetCurrentDirectory();
+        var tempRoot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempRoot);
+        Directory.SetCurrentDirectory(tempRoot);
+        try
+        {
+            var uploadedInvoiceStore = new FakeUploadedInvoiceStore();
+            var matcher = new CountingSupplierMatcher();
+            var bankDetailsRiskEvaluator = new CountingBankDetailsRiskEvaluator();
+            var exactPostOutboxWriter = new FakeExactPostOutboxWriter();
+            var supplierCreateOutboxWriter = new FakeSupplierCreateOutboxWriter();
+            var service = new InvoiceUploadService(
+                new InvalidCurrencyParser(),
+                matcher,
+                new LocalUploadedInvoiceFileStore(),
+                uploadedInvoiceStore,
+                exactPostOutboxWriter,
+                new InvoiceParseResultValidator(),
+                new SupplierCreateValidator(),
+                supplierCreateOutboxWriter,
+                bankDetailsRiskEvaluator);
+
+            IFormFile file = CreatePdfFormFile(new byte[] { 1, 2, 3 }, "invoice.pdf");
+            var response = await service.UploadAsync(file, cancellationToken: CancellationToken.None);
+            var record = await uploadedInvoiceStore.GetByIdAsync(response.InvoiceId, CancellationToken.None);
+
+            Assert.Equal(InvoiceStatuses.Invalid, response.Status);
+            Assert.Equal(["Currency"], response.MissingFields);
+            Assert.Equal(InvoiceMessages.MissingRequiredFields(["Currency"]), response.Message);
+            Assert.NotNull(record);
+            Assert.Equal(InvoiceStatuses.Invalid, record!.Status);
+            Assert.Equal(InvoiceMessages.MissingRequiredFields(["Currency"]), record.Message);
+            Assert.Equal("Euro", record.Currency);
+            Assert.Equal(0, matcher.CallCount);
+            Assert.Equal(0, bankDetailsRiskEvaluator.CallCount);
+            Assert.Equal(0, exactPostOutboxWriter.EnqueueCallsCount);
+            Assert.Equal(0, supplierCreateOutboxWriter.EnqueueCallsCount);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(originalCurrentDirectory);
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private static IFormFile CreatePdfFormFile(byte[] bytes, string fileName)
     {
         var stream = new MemoryStream(bytes);
@@ -1239,6 +1290,53 @@ public sealed class InvoiceUploadServiceTests
     }
 }
 
+file sealed class InvalidCurrencyParser : IInvoiceParser
+{
+    public Task<InvoiceParseResult> ParseAsync(
+        FolderInvoiceFile file,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(new InvoiceParseResult
+        {
+            SupplierName = "Demo Supplier",
+            InvoiceNumber = "INV-001",
+            InvoiceDate = new DateOnly(2026, 4, 1),
+            TotalAmount = 123.45m,
+            Currency = "Euro"
+        });
+    }
+}
+file sealed class CountingSupplierMatcher : ISupplierMatcher
+{
+    public int CallCount { get; private set; }
+
+    public Task<SupplierMatchResult> MatchAsync(
+        InvoiceParseResult parseResult,
+        CancellationToken cancellationToken = default)
+    {
+        CallCount++;
+
+        return Task.FromResult(new SupplierMatchResult
+        {
+            IsMatched = true,
+            ExactSupplierId = "exact-supplier-001"
+        });
+    }
+}
+file sealed class CountingBankDetailsRiskEvaluator : IBankDetailsRiskEvaluator
+{
+    public int CallCount { get; private set; }
+
+    public Task<BankDetailsRiskResult> EvaluateAsync(
+        InvoiceParseResult parseResult,
+        string? matchedExactSupplierId,
+        CancellationToken cancellationToken = default)
+    {
+        CallCount++;
+
+        return Task.FromResult(new BankDetailsRiskResult { IsSafe = true });
+    }
+}
 file sealed class InvalidInvoiceParser : IInvoiceParser
 {
     public Task<InvoiceParseResult> ParseAsync(
